@@ -28,9 +28,11 @@ const CFG = {
   fState: process.env.FIELD_STATE || 'State',
   fDue: process.env.FIELD_DUE || 'Due Date',
   sheetId: process.env.SHEET_ID || '', // Foreign AI Creatives sheet; empty = not used
+  storeSheetId: process.env.STORE_SHEET_ID || '', // Store Creatives Drive Link sheet (flat list, one tab); empty = not used
+  storeTab: process.env.STORE_TAB || '', // tab name; blank = first tab
   lumusSheetId: process.env.LUMUS_SHEET_ID || '', // Lumus AI Creatives sheet; empty = not used
   editorSheetId: process.env.EDITOR_SHEET_ID || '', // Ad tracker sheet (scripts per copywriter); empty = not used
-  editorTabs: list(process.env.EDITOR_TABS, 'Ad Tracker-foreign(AT),Ad Tracker-foreign(LUMUS)'), // tab names, comma-separated
+  editorTabs: list(process.env.EDITOR_TABS, 'Ad Tracker-foreign(AT),Ad Tracker-foreign(LUMUS),Store Global,UGC-Ishita'), // tab names, comma-separated
   saFile: process.env.GOOGLE_SERVICE_ACCOUNT_FILE || '', // JSON key of a service account that has Viewer access to the sheets
   metaToken: process.env.META_ACCESS_TOKEN || '',
   metaVersion: process.env.META_API_VERSION || 'v21.0',
@@ -259,7 +261,7 @@ async function fetchRows(sheetId, tab) {
     if (!r.ok) return [];
     return (await r.json()).values || [];
   }
-  const r = await fetch(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(tab)}`);
+  const r = await fetch(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&${tab ? 'sheet=' + encodeURIComponent(tab) : 'gid=0'}`);
   if (r.status === 401 || r.status === 403) throw new Error('Sheet is private — add a service account (GOOGLE_SERVICE_ACCOUNT_FILE) or share it by link');
   return r.ok ? parseCsv(await r.text()) : [];
 }
@@ -319,11 +321,15 @@ async function trackerRows() {
   const key = CFG.editorTabs.join(','), c = trackerCache[key];
   if (c && Date.now() - c.at < CFG.cacheSec * 1000) return c.rows;
   let rows = [];
-  for (const tab of CFG.editorTabs) {
+  for (const tab of CFG.editorTabs) { // every tab: copywriter = "Script By" column (found by header), date = column A
     const all = await fetchRows(CFG.editorSheetId, tab);
-    const hi = all.slice(0, 5).findIndex(x => /^script by$/i.test(String(x[3] || '').trim()));
-    rows = rows.concat(all.slice(hi >= 0 ? hi + 1 : 1).filter(x => String(x[3] || '').trim()).map(x => ({
-      scriptBy: String(x[3]).trim(), editor: String(x[6] || '').trim(), name: String(x[2] || '').trim(), status: String(x[5] || '').trim(), date: parseDate(x[0] || ''), tab,
+    const hr = all.slice(0, 5).findIndex(x => x.some(v => /^script by$/i.test(String(v).trim())));
+    if (hr < 0) continue;
+    const H = all[hr].map(v => String(v).trim().toLowerCase()), col = (...n) => H.findIndex(v => n.includes(v));
+    const [cB, cN, cS, cE] = [col('script by'), col('ad name'), col('status', 'progress'), col('editor')];
+    const src = /^store/i.test(tab) ? 'Store' : /^ugc/i.test(tab) ? 'UGC' : (tab.match(/\(([^)]+)\)\s*$/) || [, tab])[1];
+    rows = rows.concat(all.slice(hr + 1).filter(x => String(x[cB] || '').trim()).map(x => ({
+      scriptBy: String(x[cB]).trim(), editor: String(x[cE] || '').trim(), name: String(x[cN] || '').trim(), status: String(x[cS] || '').trim(), date: parseDate(x[0] || ''), tab, src,
     })));
   }
   trackerCache[key] = { at: Date.now(), rows };
@@ -332,7 +338,7 @@ async function trackerRows() {
 async function applyCopywriters(data, s, e) {
   const rows = await trackerRows(), weeks = weeksOf(s, e);
   const wIdx = ts => weeks.findIndex(w => ts >= w.from && ts < w.to);
-  const by = {}, ignored = {};
+  const by = {}, ignored = {}, csrc = [...new Set(rows.map(r => r.src))];
   for (const r of rows) {
     if (r.date == null || r.date < s || r.date >= e) continue;
     const cw = copyName(r.scriptBy);
@@ -342,12 +348,13 @@ async function applyCopywriters(data, s, e) {
   const cws = [...ROSTER.copywriters, ...[...everyone, ...Object.keys(by)].filter((n, i, a) => !ROSTER.copywriters.includes(n) && a.indexOf(n) === i)].map(name => {
     const arr = by[name] || [], done = arr.filter(r => isCompleted(r.status));
     return { name, extra: !ROSTER.copywriters.includes(name), scripts: arr.length, approved: done.length, approvalRate: pct(done.length, arr.length),
+      bySource: Object.fromEntries(csrc.map(sc => [sc, arr.filter(r => r.src === sc).length])),
       avgTurnaround: null, onTimeRate: null, totalViews: null, avgViews: null,
       weekly: weeks.map((_, wi) => arr.filter(r => wIdx(r.date) === wi).length),
       recent: arr.slice().sort((a, b) => a.date - b.date).map(r => ({ id: new Date(r.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' · ' + r.tab, title: r.name, state: r.status || 'Not started', done: isCompleted(r.status), views: null })) };
   }).sort((a, b) => b.scripts - a.scripts);
   const o = data.overview;
-  data.copywriters = cws; data.copySource = 'sheet'; data.copyIgnored = ignored;
+  data.copywriters = cws; data.copySource = 'sheet'; data.copySources = csrc; data.copyIgnored = ignored;
   o.scripts = cws.reduce((a, c) => a + c.scripts, 0);
   o.activeCopywriters = cws.filter(c => c.scripts).length;
   o.weeklyScripts = weeks.map((_, wi) => cws.reduce((a, c) => a + c.weekly[wi], 0));
@@ -359,34 +366,102 @@ async function applyCopywriters(data, s, e) {
 }
 
 const isMainVideo = name => /\bmain\b/i.test(name) && !/\bcut/i.test(name);
-const SOURCES = () => [['Foreign', CFG.sheetId], ['Lumus', CFG.lumusSheetId]].filter(x => x[1]);
+const SOURCES = () => [['Foreign', CFG.sheetId], ['Lumus', CFG.lumusSheetId], ['Store', CFG.storeSheetId, 'flat']].filter(x => x[1]);
+async function storeAll(id) { // one flat tab: [#, date, ad name, link, POC, Editor, Status]
+  const ck = id + '|flat|' + CFG.storeTab, c = sheetCache[ck]; let rows;
+  if (c && Date.now() - c.at < CFG.cacheSec * 1000) rows = c.rows;
+  else {
+    const all = await fetchRows(id, CFG.storeTab);
+    const hi = all.slice(0, 5).findIndex(x => x.some(v => String(v).trim().toLowerCase() === 'editor'));
+    rows = [];
+    if (hi >= 0) {
+      const H = all[hi].map(v => String(v).trim().toLowerCase()), cN = H.findIndex(v => /ad name/.test(v)), cE = H.indexOf('editor'), cL = H.findIndex(v => /link/.test(v)), cD = cN - 1, cP = H.indexOf('poc'), cS = H.indexOf('status');
+      if (cN > 0) rows = all.slice(hi + 1).filter(x => x[cN]).map(x => ({ name: x[cN], date: x[cD] || '', editor: (x[cE] || '').trim(), poc: (x[cP] || '').trim(), status: (x[cS] || '').trim(), link: x[cL] || '' }));
+    }
+    sheetCache[ck] = { at: Date.now(), rows };
+  }
+  const seen = new Set(), out = [];
+  for (const r of rows) {
+    const key = r.link + '|' + r.name; if (seen.has(key)) continue; seen.add(key);
+    out.push({ ...r, ts: parseDate(r.date) });
+  }
+  return out;
+}
+async function storeRangeRows(id, s, e) { return (await storeAll(id)).filter(r => r.ts != null && r.ts >= s && r.ts < e); }
 const editorVideos = k => editorVideosIn(monthStart(k), monthEnd(k));
 async function editorVideosIn(s, e) { // Main videos dated in [s, e), with a roster editor, from every creatives sheet
-  const out = [], ignored = {}, errors = [];
-  for (const [src, id] of SOURCES()) {
+  const out = [], assigned = [], ignored = {}, errors = [];
+  for (const [src, id, kind] of SOURCES()) {
     try {
-      for (const r of await sheetRangeRows(id, s, e)) {
-        if (!isMainVideo(r.name)) continue;
+      for (const r of await (kind === 'flat' ? storeRangeRows(id, s, e) : sheetRangeRows(id, s, e))) {
+        if (/\bcut/i.test(r.name)) continue;
         const ed = matchEditor(r.editor) || extraName(r.editor);
-        if (ed) out.push({ ...r, ed, src }); else bump(ignored, firstWord(r.editor) || '(blank)');
+        if (!ed) { bump(ignored, firstWord(r.editor) || '(blank)'); continue; }
+        assigned.push({ ed, src }); // every non-cut row handed to the editor
+        if (isMainVideo(r.name)) out.push({ ...r, ed, src });
       }
     } catch (err) { errors.push(src + ': ' + err.message); }
   }
   if (errors.length === SOURCES().length) throw new Error(errors.join(' · '));
-  return { out, ignored, errors };
+  return { out, assigned, ignored, errors };
 }
+const verOf = name => { const m = String(name).match(/\|\s*v(\d+)\b/i) || String(name).match(/\bv(\d+)\b/i); return m ? +m[1] : 1; }; // 'X | V2 - Main | ...' -> 2; no marker -> 1
+// ---- Script -> video verification ----
+// A tracker script counts as "made" only when a Main video exists whose final name (a) carries the script's ad name,
+// (b) has the Main tag (not a cut), (c) names the copywriter who wrote it and (d) names the editor who made it.
+const NOISE = new Set('at nfd whp msat lumus lms ppp wh mm arat sm ai the a of in on and to'.split(' '));
+const nameToks = n => String(n).toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 1 && !NOISE.has(t));
+const squash = n => String(n).toLowerCase().replace(/[^a-z0-9]/g, '');
+const PLATFORM_SHEETS = { AT: ['Foreign'], LUMUS: ['Lumus'], Store: ['Store'], UGC: ['Foreign', 'Lumus'] }; // tracker tab -> creatives sheet(s) its videos land in
+function verifyScript(row, videos) {
+  const toks = nameToks(row.name); if (!toks.length) return null; // a one-word name (e.g. Anniversary_NFD) is allowed: the copywriter + editor checks below carry the match
+  const cw = firstWord(row.cwRaw || row.cw), ed = firstWord(row.ed);
+  let best = null;
+  for (const v of videos) {
+    if (v.ed !== row.ed || !(PLATFORM_SHEETS[row.src] || []).includes(v.src)) continue;
+    const full = squash(v.name), hit = toks.filter(t => full.includes(t)).length, score = hit / toks.length;
+    if (score < 0.75 || hit < Math.min(2, toks.length)) continue;
+    const text = String(v.name).toLowerCase(), tail = text.slice(text.indexOf('|') + 1);
+    if (!tail.includes(ed) || !(cw && tail.includes(cw))) continue; // final name must carry the editor and the copywriter
+    if (!best || score > best.score) best = { score, v };
+  }
+  return best && { name: best.v.name, date: dayStr(best.v.ts), ts: best.v.ts, source: best.v.src, version: verOf(best.v.name) };
+}
+const dayStr = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 async function applyEditors(data, s, e) {
   const weeks = weeksOf(s, e), wIdx = ts => weeks.findIndex(w => ts >= w.from && ts < w.to);
   const { out, ignored, errors } = await editorVideosIn(s, e), o = data.overview;
+  const pool = (await editorVideosIn(s - 60 * 864e5, e)).out; // wider window: a script assigned now may have been made a few weeks earlier/later
+  // Assigned = scripts handed to an editor in the ad tracker (AT, LUMUS, Store Global), by the tracker's own date + Editor column
+  const assigned = [], plats = [];
+  if (CFG.editorSheetId) for (const r of await trackerRows()) {
+    if (!plats.includes(r.src)) plats.push(r.src);
+    if (r.date == null || r.date >= e || r.date < s - 60 * 864e5) continue;
+    const early = r.date < s; // assigned before the dates: only kept when its video was delivered inside them
+    const ed = matchEditor(r.editor) || extraName(r.editor), cw = copyName(r.scriptBy);
+    if (!ed) continue;
+    const a = { ed, cw: cw || firstWord(r.scriptBy) || '(unknown)', cwRaw: r.scriptBy, src: r.src, name: r.name, ts: r.date, status: r.status };
+    a.made = verifyScript(a, pool); a.trackerDone = isCompleted(r.status);
+    if (early) { if (!(a.made && a.made.ts >= s)) continue; a.carry = true; }
+    assigned.push(a);
+  }
   const srcs = SOURCES().map(x => x[0]);
   // roster editors always show; others only when they made videos this month
-  const known = new Set(out.map(r => r.ed));
+  const known = new Set([...out, ...assigned].map(r => r.ed));
   data.editors = [...ROSTER.editors, ...[...known].filter(n => !ROSTER.editors.includes(n))].map(name => {
     const arr = out.filter(r => r.ed === name);
-    return { name, extra: !ROSTER.editors.includes(name), videos: arr.length, weekly: weeks.map((_, wi) => arr.filter(r => wIdx(r.ts) === wi).length),
-      bySource: Object.fromEntries(srcs.map(sc => [sc, arr.filter(r => r.src === sc).length])),
+    const mine = assigned.filter(r => r.ed === name), byCw = {};
+    for (const r of mine) { const c = byCw[r.cw] ||= { n: 0, by: Object.fromEntries(plats.map(p => [p, 0])) }; c.n++; c.by[r.src]++; }
+    const orig = arr.filter(r => verOf(r.name) <= 1).length, done = mine.filter(r => r.made || r.trackerDone).length;
+    return { name, extra: !ROSTER.editors.includes(name), videos: arr.length, assigned: mine.length, completed: done, pending: mine.length - done, original: orig, versions: arr.length - orig,
+      assignedList: mine.map(r => ({ date: dayStr(r.ts), copywriter: r.cw, platform: r.src, name: r.name, status: r.status, made: r.made || null, trackerDone: !!r.trackerDone, carry: !!r.carry })).sort((a, b) => a.date < b.date ? -1 : 1),
+      madeList: arr.map(r => ({ date: dayStr(r.ts), source: r.src, name: r.name, version: verOf(r.name) })).sort((a, b) => a.date < b.date ? -1 : 1),
+      assignedByPlatform: plats.map(p => ({ platform: p, n: mine.filter(r => r.src === p).length })),
+      assignedBy: Object.entries(byCw).map(([copywriter, c]) => ({ copywriter, ...c })).sort((a, b) => b.n - a.n), weekly: weeks.map((_, wi) => arr.filter(r => wIdx(r.ts) === wi).length),
+      bySource: Object.fromEntries(srcs.map(sc => [sc, arr.filter(r => r.src === sc && verOf(r.name) <= 1).length])), // originals only; V2+ are counted under versions
       avgTurnaround: null, onTimeRate: null, inProgress: null, avgViews: null };
   }).sort((a, b) => b.videos - a.videos);
+  data.assignPlatforms = plats;
   data._creatives = out;
   data.editorSource = 'sheet'; data.editorIgnored = ignored; data.editorSources = srcs;
   if (errors.length) data.warning = [data.warning, 'Editors: ' + errors.join(' · ')].filter(Boolean).join(' · ');
@@ -397,7 +472,7 @@ async function applyEditors(data, s, e) {
   o.avgTurnaround = null; o.onTimeRate = null;
   const busy = o.weeklyVideos.indexOf(Math.max(...o.weeklyVideos));
   data.editorSummary = {
-    total: o.videos, bySource: Object.fromEntries(srcs.map(sc => [sc, out.filter(r => r.src === sc).length])),
+    total: o.videos, bySource: Object.fromEntries(srcs.map(sc => [sc, out.filter(r => r.src === sc && verOf(r.name) <= 1).length])), versions: out.filter(r => verOf(r.name) > 1).length,
     active: o.activeEditors, avgPerEditor: o.activeEditors ? r1(o.videos / o.activeEditors) : 0,
     top: data.editors.slice(0, 3).filter(e => e.videos).map(e => ({ name: e.name, videos: e.videos })),
     busiestWeek: o.videos ? { label: weeks[busy].label, range: weeks[busy].range, videos: o.weeklyVideos[busy] } : null,
@@ -501,6 +576,7 @@ const server = http.createServer(async (req, res) => {
   const json = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (u.pathname === '/api/data') {
     try {
+      if (u.searchParams.get('refresh') === '1') { for (const k of Object.keys(sheetCache)) delete sheetCache[k]; for (const k of Object.keys(trackerCache)) delete trackerCache[k]; } // Sync button = re-read the sheets
       const issues = await getIssues(u.searchParams.get('refresh') === '1');
       // Period: ?from=YYYY-MM-DD&to=YYYY-MM-DD (inclusive), or ?month=YYYY-MM, or the current month.
       const dayMs = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : null; };
