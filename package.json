@@ -1,0 +1,9 @@
+{
+  "name": "editors-dashboard",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Creative team dashboard: scripts per copywriter and videos per editor, read from Google Sheets",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
