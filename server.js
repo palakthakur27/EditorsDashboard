@@ -301,7 +301,8 @@ async function sheetRangeRows(id, s, e) {
   const seen = new Set(), out = [], keys = [];
   for (let cur = monthKey(s), last = monthKey(e - 1); ; cur = nextKey(cur)) { keys.push(cur); if (cur === last) break; }
   keys.push(nextKey(keys[keys.length - 1])); // rows are sometimes filed in the next month's tab
-  for (const t of keys) for (const r of await sheetTab(id, t)) {
+  const tabs = await Promise.all(keys.map(t => sheetTab(id, t)));
+  for (const r of tabs.flat()) {
     const d = parseDate(r.date); if (d == null || d < s || d >= e) continue;
     const key = r.link + '|' + r.name; if (seen.has(key)) continue; seen.add(key);
     out.push({ ...r, ts: d });
@@ -455,9 +456,11 @@ async function storeRangeRows(id, s, e) { return (await storeAll(id)).filter(r =
 const editorVideos = k => editorVideosIn(monthStart(k), monthEnd(k));
 async function editorVideosIn(s, e) { // Main videos dated in [s, e), with a roster editor, from every creatives sheet
   const out = [], extra = [], skipped = [], seen = [], ignored = {}, errors = [];
-  for (const [src, id, kind] of SOURCES()) {
-    try {
-      for (const r of await (kind === 'flat' ? storeRangeRows(id, s, e) : kind === 'ugc' ? ugcRangeRows(s, e) : sheetRangeRows(id, s, e))) {
+  const parts = await Promise.all(SOURCES().map(async ([src, id, kind]) => { try { return [src, id, kind, await (kind === 'flat' ? storeRangeRows(id, s, e) : kind === 'ugc' ? ugcRangeRows(s, e) : sheetRangeRows(id, s, e))]; } catch (err) { errors.push(src + ': ' + err.message); return null; } }));
+  for (const part of parts) {
+    if (!part) continue; const [src, id, kind, list] = part;
+    {
+      for (const r of list) {
         const ed = matchEditor(r.editor) || extraName(r.editor);
         if (!ed) { if (isMainVideo(r.name) || isCutOrVersion(r.name)) bump(ignored, firstWord(r.editor) || '(blank)'); continue; }
         const cls = kind === 'ugc' || isInHouse(r) ? 'IN HOUSE' : 'AI'; seen.push({ ed, src });
@@ -465,7 +468,7 @@ async function editorVideosIn(s, e) { // Main videos dated in [s, e), with a ros
         else if (isCutOrVersion(r.name) && (cls === 'IN HOUSE' || !/\bmain\b/i.test(r.name) || /\bcut/i.test(r.name))) extra.push({ ...r, ed, src, cls }); // cut1, cut2 … and any V2 / "version" row
         else skipped.push({ ...r, ed, src, cls }); // in the sheet for this editor, but neither a Main video nor a cut / version (not counted - shown so nothing is silent)
       }
-    } catch (err) { errors.push(src + ': ' + err.message); }
+    }
   }
   if (errors.length === SOURCES().length) throw new Error(errors.join(' · '));
   return { out, extra, skipped, seen, ignored, errors };
@@ -692,6 +695,32 @@ async function getIssues(force) {
   return cache.issues;
 }
 
+
+// ---------- Speed: serve cached sheet data instantly, refresh it in the background ----------
+// A sheet read is ~1-2 s. After the first load nothing a user does (changing the date filter) waits on Google any more:
+// expired entries are served as they are while a refresh runs, and a timer keeps every month tab warm.
+const swrStore = {}, swrBusy = {};
+function swr(fn, keyFn) {
+  return (...a) => {
+    const k = fn.name + '|' + keyFn(...a), c = swrStore[k];
+    const load = () => swrBusy[k] ||= fn(...a).then(v => { swrStore[k] = { at: Date.now(), v }; delete swrBusy[k]; return v; }, err => { delete swrBusy[k]; throw err; });
+    if (c) { if (Date.now() - c.at >= CFG.cacheSec * 1000) load().catch(() => {}); return Promise.resolve(c.v); }
+    return load();
+  };
+}
+sheetTab = swr(sheetTab, (id, k) => id + k); trackerRows = swr(trackerRows, () => ''); storeAll = swr(storeAll, id => id); ugcAll = swr(ugcAll, () => '');
+const clearSwr = () => { for (const k of Object.keys(swrStore)) delete swrStore[k]; };
+async function warmUp() {
+  const t0 = Date.now(), keys = []; let k = monthKey(Date.now());
+  for (let i = 0; i < 12; i++) { keys.push(k); const d = new Date(+k.slice(0, 4), +k.slice(5) - 2, 1); k = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+  keys.push(nextKey(monthKey(Date.now())));
+  const jobs = [];
+  for (const id of [CFG.sheetId, CFG.lumusSheetId].filter(Boolean)) for (const m of keys) jobs.push(sheetTab(id, m));
+  if (CFG.storeSheetId) jobs.push(storeAll(CFG.storeSheetId));
+  if (CFG.ugcSheetId) jobs.push(ugcAll());
+  if (CFG.editorSheetId) jobs.push(trackerRows());
+  await Promise.allSettled(jobs); return Date.now() - t0;
+}
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -699,7 +728,7 @@ const server = http.createServer(async (req, res) => {
   if (u.pathname === '/api/duration') { json(200, await videoDuration(u.searchParams.get('id') || '')); return; }
   if (u.pathname === '/api/data') {
     try {
-      if (u.searchParams.get('refresh') === '1') { for (const k of Object.keys(sheetCache)) delete sheetCache[k]; for (const k of Object.keys(trackerCache)) delete trackerCache[k]; } // Sync button = re-read the sheets
+      if (u.searchParams.get('refresh') === '1') { for (const k of Object.keys(sheetCache)) delete sheetCache[k]; for (const k of Object.keys(trackerCache)) delete trackerCache[k]; clearSwr(); await warmUp(); } // Sync button = re-read the sheets
       const issues = await getIssues(u.searchParams.get('refresh') === '1');
       // Period: ?from=YYYY-MM-DD&to=YYYY-MM-DD (inclusive), or ?month=YYYY-MM, or the current month.
       const dayMs = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : null; };
@@ -726,6 +755,10 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
 });
-if (require.main === module) server.listen(CFG.port, () => console.log(`Editor Dashboard → http://localhost:${CFG.port}  (${DEMO ? 'DEMO data — add .env to connect YouTrack' : 'YouTrack: ' + CFG.url})`));
+if (require.main === module) server.listen(CFG.port, () => {
+  console.log(`Editor Dashboard → http://localhost:${CFG.port}  (${DEMO ? 'DEMO data — add .env to connect YouTrack' : 'YouTrack: ' + CFG.url})`);
+  warmUp().then(ms => console.log(`Sheets warmed in ${(ms / 1000).toFixed(1)}s`));
+  setInterval(() => warmUp().catch(() => {}), 60000).unref(); // keeps every sheet fresh in the background
+});
 
 module.exports = { parseCsv, parseDate, isMainVideo };
