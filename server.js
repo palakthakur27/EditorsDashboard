@@ -28,11 +28,15 @@ const CFG = {
   fState: process.env.FIELD_STATE || 'State',
   fDue: process.env.FIELD_DUE || 'Due Date',
   sheetId: process.env.SHEET_ID || '', // Foreign AI Creatives sheet; empty = not used
+  ugcSheetId: process.env.UGC_SHEET_ID || '', // UGC (in-house) videos sheet; empty = not used
+  ugcScriptSheetId: process.env.UGC_SCRIPT_SHEET_ID || '', // sheet where writers log UGC scripts (script name col I, writer col O)
+  ugcScriptTab: process.env.UGC_SCRIPT_TAB || 'gid:0',
+  ugcTab: process.env.UGC_TAB || 'gid:0', // 'gid:<number>' or a tab name
   storeSheetId: process.env.STORE_SHEET_ID || '', // Store Creatives Drive Link sheet (flat list, one tab); empty = not used
   storeTab: process.env.STORE_TAB || '', // tab name; blank = first tab
   lumusSheetId: process.env.LUMUS_SHEET_ID || '', // Lumus AI Creatives sheet; empty = not used
   editorSheetId: process.env.EDITOR_SHEET_ID || '', // Ad tracker sheet (scripts per copywriter); empty = not used
-  editorTabs: list(process.env.EDITOR_TABS, 'Ad Tracker-foreign(AT),Ad Tracker-foreign(LUMUS),Store Global,UGC-Ishita'), // tab names, comma-separated
+  editorTabs: list(process.env.EDITOR_TABS, 'Ad Tracker-foreign(AT),inhouse creatives (AT),Ad Tracker-foreign(LUMUS),Store Global,UGC-Ishita'), // tab names, comma-separated
   saFile: process.env.GOOGLE_SERVICE_ACCOUNT_FILE || '', // JSON key of a service account that has Viewer access to the sheets
   metaToken: process.env.META_ACCESS_TOKEN || '',
   metaVersion: process.env.META_API_VERSION || 'v21.0',
@@ -261,7 +265,7 @@ async function fetchRows(sheetId, tab) {
     if (!r.ok) return [];
     return (await r.json()).values || [];
   }
-  const r = await fetch(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&${tab ? 'sheet=' + encodeURIComponent(tab) : 'gid=0'}`);
+  const r = await fetch(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&${/^gid:\d+$/.test(tab) ? 'gid=' + tab.slice(4) : tab ? 'sheet=' + encodeURIComponent(tab) : 'gid=0'}`);
   if (r.status === 401 || r.status === 403) throw new Error('Sheet is private — add a service account (GOOGLE_SERVICE_ACCOUNT_FILE) or share it by link');
   return r.ok ? parseCsv(await r.text()) : [];
 }
@@ -279,7 +283,8 @@ async function sheetTab(id, k) {
       const H = all[hi].map(v => String(v).trim().toLowerCase()), col = n => H.indexOf(n);
       const [cN, cD, cE, cM, cA, cL] = [col('name'), H.findIndex(v => v === 'date' || v === 'upload dates' || v === 'upload date'), col('editor'), col('meta status'), col('approval'), col('link')];
       const [cAd, cAc] = [col('meta ad id'), col('meta adaccountid')], digits = v => String(v || '').replace(/\D/g, '');
-      rows = all.slice(hi + 1).filter(x => x[cN]).map(x => ({ name: x[cN], date: x[cD] || '', editor: (x[cE] || '').trim(), meta: x[cM] || '', approval: x[cA] || '', link: x[cL] || '', adId: digits(x[cAd]), acct: digits(x[cAc]) }));
+      const cT = col('type');
+      rows = all.slice(hi + 1).filter(x => x[cN]).map(x => ({ name: x[cN], type: cT >= 0 ? String(x[cT] || '').trim() : '', date: x[cD] || '', editor: (x[cE] || '').trim(), meta: x[cM] || '', approval: x[cA] || '', link: x[cL] || '', adId: digits(x[cAd]), acct: digits(x[cAc]) }));
     }
   }
   sheetCache[ck] = { at: Date.now(), rows };
@@ -327,10 +332,22 @@ async function trackerRows() {
     if (hr < 0) continue;
     const H = all[hr].map(v => String(v).trim().toLowerCase()), col = (...n) => H.findIndex(v => n.includes(v));
     const [cB, cN, cS, cE] = [col('script by'), col('ad name'), col('status', 'progress'), col('editor')];
-    const src = /^store/i.test(tab) ? 'Store' : /^ugc/i.test(tab) ? 'UGC' : (tab.match(/\(([^)]+)\)\s*$/) || [, tab])[1];
+    const inHouseTab = /^(in-?house|ugc)/i.test(tab); // inhouse creatives (AT) and UGC-Ishita are in-house tabs
+    const src = /^store/i.test(tab) ? 'Store' : /^ugc/i.test(tab) ? 'UGC' : /^in-?house/i.test(tab) ? 'InHouse' : (tab.match(/\(([^)]+)\)\s*$/) || [, tab])[1];
     rows = rows.concat(all.slice(hr + 1).filter(x => String(x[cB] || '').trim()).map(x => ({
-      scriptBy: String(x[cB]).trim(), editor: String(x[cE] || '').trim(), name: String(x[cN] || '').trim(), status: String(x[cS] || '').trim(), date: parseDate(x[0] || ''), tab, src,
+      scriptBy: String(x[cB]).trim(), editor: String(x[cE] || '').trim(), name: String(x[cN] || '').trim(), status: String(x[cS] || '').trim(), date: parseDate(x[0] || ''), tab, src, cls: inHouseTab || /ugc|trybe/i.test(String(x[cN] || '')) ? 'IN HOUSE' : 'AI',
     })));
+  }
+  if (CFG.ugcSheetId) { // UGC sheet: every unique video (not a cut / V2+) is one in-house script; writer comes from the video name, editor from column D
+    try {
+      const known = new Set([...ROSTER.copywriters.map(firstWord), ...rows.map(r => firstWord(r.scriptBy))].filter(k => k.length >= 4));
+      const scriptWriter = await ugcScriptWriters();
+      for (const r of await ugcAll()) {
+        if (r.ts == null || isCutOrVersion(r.name)) continue;
+        const w = scriptWriter(r.name, known) || ugcWriter(r.name, r.editor, known); if (!w) continue;
+        rows.push({ scriptBy: w, editor: r.editor, name: r.name, status: 'Completed', date: r.ts, tab: 'UGC sheet', src: 'UGC Sheet', cls: 'IN HOUSE' });
+      }
+    } catch (err) { rows.ugcError = err.message; }
   }
   trackerCache[key] = { at: Date.now(), rows };
   return rows;
@@ -338,7 +355,7 @@ async function trackerRows() {
 async function applyCopywriters(data, s, e) {
   const rows = await trackerRows(), weeks = weeksOf(s, e);
   const wIdx = ts => weeks.findIndex(w => ts >= w.from && ts < w.to);
-  const by = {}, ignored = {}, csrc = [...new Set(rows.map(r => r.src))];
+  const by = {}, ignored = {}, csrc = ['AI', 'IN HOUSE'];
   for (const r of rows) {
     if (r.date == null || r.date < s || r.date >= e) continue;
     const cw = copyName(r.scriptBy);
@@ -348,7 +365,7 @@ async function applyCopywriters(data, s, e) {
   const cws = [...ROSTER.copywriters, ...[...everyone, ...Object.keys(by)].filter((n, i, a) => !ROSTER.copywriters.includes(n) && a.indexOf(n) === i)].map(name => {
     const arr = by[name] || [], done = arr.filter(r => isCompleted(r.status));
     return { name, extra: !ROSTER.copywriters.includes(name), scripts: arr.length, approved: done.length, approvalRate: pct(done.length, arr.length),
-      bySource: Object.fromEntries(csrc.map(sc => [sc, arr.filter(r => r.src === sc).length])),
+      bySource: Object.fromEntries(csrc.map(sc => [sc, arr.filter(r => r.cls === sc).length])),
       avgTurnaround: null, onTimeRate: null, totalViews: null, avgViews: null,
       weekly: weeks.map((_, wi) => arr.filter(r => wIdx(r.date) === wi).length),
       recent: arr.slice().sort((a, b) => a.date - b.date).map(r => ({ id: new Date(r.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' · ' + r.tab, title: r.name, state: r.status || 'Not started', done: isCompleted(r.status), views: null })) };
@@ -365,8 +382,10 @@ async function applyCopywriters(data, s, e) {
   o.scriptsDelta = p && p.scripts ? Math.round(((o.scripts - p.scripts) / p.scripts) * 100) : null;
 }
 
+const isInHouse = r => /ugc|trybe/i.test(`${r.name} ${r.type || ''}`); // IN HOUSE = anything tagged ugc / trybe; every other video is AI
+const isCutOrVersion = name => /\bcut\s*\d*/i.test(name) || /(^|[^a-z])cut\s*\d*|fullcut/i.test(name) || verOf(name) > 1 || /\bversions?\b/i.test(name); // anything that is not the unique Main video
 const isMainVideo = name => /\bmain\b/i.test(name) && !/\bcut/i.test(name);
-const SOURCES = () => [['Foreign', CFG.sheetId], ['Lumus', CFG.lumusSheetId], ['Store', CFG.storeSheetId, 'flat']].filter(x => x[1]);
+const SOURCES = () => [['Foreign', CFG.sheetId], ['Lumus', CFG.lumusSheetId], ['Store', CFG.storeSheetId, 'flat'], ['UGC', CFG.ugcSheetId, 'ugc']].filter(x => x[1]);
 async function storeAll(id) { // one flat tab: [#, date, ad name, link, POC, Editor, Status]
   const ck = id + '|flat|' + CFG.storeTab, c = sheetCache[ck]; let rows;
   if (c && Date.now() - c.at < CFG.cacheSec * 1000) rows = c.rows;
@@ -387,32 +406,78 @@ async function storeAll(id) { // one flat tab: [#, date, ad name, link, POC, Edi
   }
   return out;
 }
+const ugcDate = v => { const t = String(v || '').trim(); return /^\d{1,2}[\/.-]\d{1,2}$/.test(t) ? parseDate(t + '/' + new Date().getFullYear()) : parseDate(t); }; // the sheet writes "17/12" with no year
+async function ugcAll() { // UGC sheet: [Type, Angrez, Name, Editor (col D), …, Link, upload date]
+  const id = CFG.ugcSheetId, ck = id + '|ugc|' + CFG.ugcTab, c = sheetCache[ck]; if (c && Date.now() - c.at < CFG.cacheSec * 1000) return c.rows;
+  const all = await fetchRows(id, CFG.ugcTab), hi = all.slice(0, 5).findIndex(x => x.some(v => String(v).trim().toLowerCase() === 'name') && x.some(v => String(v).trim().toLowerCase() === 'editor'));
+  const rows = [];
+  if (hi >= 0) {
+    const H = all[hi].map(v => String(v).trim().toLowerCase()), cN = H.indexOf('name'), cE = H.indexOf('editor'), cL = H.indexOf('link'), cD = cL >= 0 ? cL + 1 : -1, seen = new Set();
+    for (const x of all.slice(hi + 1)) {
+      const name = String(x[cN] || '').trim(); if (!name || /^static$/i.test(String(x[0] || '').trim())) continue; // videos only
+      const key = (x[cL] || '') + '|' + name; if (seen.has(key)) continue; seen.add(key);
+      rows.push({ name, editor: String(x[cE] || '').trim(), link: x[cL] || '', date: x[cD] || '', ts: ugcDate(x[cD]) });
+    }
+  }
+  sheetCache[ck] = { at: Date.now(), rows }; return rows;
+}
+const scriptKey = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+async function ugcScriptWriters() { // script name (col I) -> writer (col O) from the UGC scripts sheet; the video name starts with the script name
+  const none = () => null; if (!CFG.ugcScriptSheetId) return none;
+  const ck = CFG.ugcScriptSheetId + '|ugcscripts|' + CFG.ugcScriptTab; let c = sheetCache[ck];
+  if (!c || Date.now() - c.at > CFG.cacheSec * 1000) {
+    const map = new Map();
+    try {
+      const all = await fetchRows(CFG.ugcScriptSheetId, CFG.ugcScriptTab);
+      for (const x of all.slice(2)) { const k = scriptKey(x[8]), w = firstWord(String(x[14] || '')); if (k.length >= 3 && w) map.set(k, w[0].toUpperCase() + w.slice(1).toLowerCase()); }
+    } catch (err) { console.error('UGC script sheet:', err.message); }
+    c = sheetCache[ck] = { at: Date.now(), map };
+  }
+  return (videoName, known) => {
+    const base = scriptKey(String(videoName).split('_')[0].replace(/v\d+$/i, ''));
+    if (base.length < 5 || /^(ugc|video|cav|dual|static)/.test(base) && base.length < 8) return null; // too generic to identify one script
+    let w = c.map.get(base); if (!w) for (const [k, v] of c.map) if (k.length >= 6 && base.length >= 6 && (k.startsWith(base) || base.startsWith(k))) { w = v; break; }
+    if (!w) return null; const kn = [...known].find(k => k === w.toLowerCase() || w.toLowerCase().startsWith(k) || k.startsWith(w.toLowerCase())); return kn || w.toLowerCase();
+  };
+}
+const ugcRangeRows = async (s, e) => (await ugcAll()).filter(r => r.ts != null && r.ts >= s && r.ts < e);
+// The script writer sits in the video name (e.g. HannahSunUgcV1_Comeback_Samridhi-Ankit): the first known copywriter name that is not the editor.
+function ugcWriter(name, editorTok, known) {
+  const toks = String(name).split(/[^A-Za-z0-9]+/).filter(Boolean), ed = firstWord(editorTok || '');
+  for (const t of toks) {
+    const l = t.toLowerCase(); if (l === ed || l.length < 4) continue;
+    const k = [...known].find(k => l === k || (l.length >= 4 && (l.startsWith(k) || k.startsWith(l))));
+    if (k) return k;
+  }
+  return null;
+}
 async function storeRangeRows(id, s, e) { return (await storeAll(id)).filter(r => r.ts != null && r.ts >= s && r.ts < e); }
 const editorVideos = k => editorVideosIn(monthStart(k), monthEnd(k));
 async function editorVideosIn(s, e) { // Main videos dated in [s, e), with a roster editor, from every creatives sheet
-  const out = [], assigned = [], ignored = {}, errors = [];
+  const out = [], extra = [], skipped = [], seen = [], ignored = {}, errors = [];
   for (const [src, id, kind] of SOURCES()) {
     try {
-      for (const r of await (kind === 'flat' ? storeRangeRows(id, s, e) : sheetRangeRows(id, s, e))) {
-        if (/\bcut/i.test(r.name)) continue;
+      for (const r of await (kind === 'flat' ? storeRangeRows(id, s, e) : kind === 'ugc' ? ugcRangeRows(s, e) : sheetRangeRows(id, s, e))) {
         const ed = matchEditor(r.editor) || extraName(r.editor);
-        if (!ed) { bump(ignored, firstWord(r.editor) || '(blank)'); continue; }
-        assigned.push({ ed, src }); // every non-cut row handed to the editor
-        if (isMainVideo(r.name)) out.push({ ...r, ed, src });
+        if (!ed) { if (isMainVideo(r.name) || isCutOrVersion(r.name)) bump(ignored, firstWord(r.editor) || '(blank)'); continue; }
+        const cls = kind === 'ugc' || isInHouse(r) ? 'IN HOUSE' : 'AI'; seen.push({ ed, src });
+        if (cls === 'IN HOUSE' ? !isCutOrVersion(r.name) : isMainVideo(r.name)) out.push({ ...r, ed, src, cls }); // unique video (AI: Main; IN HOUSE: any ugc / trybe video that is not a cut or version)
+        else if (isCutOrVersion(r.name) && (cls === 'IN HOUSE' || !/\bmain\b/i.test(r.name) || /\bcut/i.test(r.name))) extra.push({ ...r, ed, src, cls }); // cut1, cut2 … and any V2 / "version" row
+        else skipped.push({ ...r, ed, src, cls }); // in the sheet for this editor, but neither a Main video nor a cut / version (not counted - shown so nothing is silent)
       }
     } catch (err) { errors.push(src + ': ' + err.message); }
   }
   if (errors.length === SOURCES().length) throw new Error(errors.join(' · '));
-  return { out, assigned, ignored, errors };
+  return { out, extra, skipped, seen, ignored, errors };
 }
-const verOf = name => { const m = String(name).match(/\|\s*v(\d+)\b/i) || String(name).match(/\bv(\d+)\b/i); return m ? +m[1] : 1; }; // 'X | V2 - Main | ...' -> 2; no marker -> 1
+const verOf = name => { const m = String(name).match(/\|\s*v(\d+)\b/i) || String(name).match(/[A-Za-z]V(\d+)_/) || String(name).match(/_v(\d+)(?=_|\s|$)/i) || String(name).match(/\bv(\d+)\b/i); return m ? +m[1] : 1; }; // 'X | V2 - Main | ...' -> 2; no marker -> 1
 // ---- Script -> video verification ----
 // A tracker script counts as "made" only when a Main video exists whose final name (a) carries the script's ad name,
 // (b) has the Main tag (not a cut), (c) names the copywriter who wrote it and (d) names the editor who made it.
 const NOISE = new Set('at nfd whp msat lumus lms ppp wh mm arat sm ai the a of in on and to'.split(' '));
 const nameToks = n => String(n).toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 1 && !NOISE.has(t));
 const squash = n => String(n).toLowerCase().replace(/[^a-z0-9]/g, '');
-const PLATFORM_SHEETS = { AT: ['Foreign'], LUMUS: ['Lumus'], Store: ['Store'], UGC: ['Foreign', 'Lumus'] }; // tracker tab -> creatives sheet(s) its videos land in
+const PLATFORM_SHEETS = { AT: ['Foreign'], LUMUS: ['Lumus'], Store: ['Store'], UGC: ['Foreign', 'Lumus'], InHouse: ['Foreign', 'Lumus'], 'UGC Sheet': ['UGC'] }; // tracker tab -> creatives sheet(s) its videos land in
 function verifyScript(row, videos) {
   const toks = nameToks(row.name); if (!toks.length) return null; // a one-word name (e.g. Anniversary_NFD) is allowed: the copywriter + editor checks below carry the match
   const cw = firstWord(row.cwRaw || row.cw), ed = firstWord(row.ed);
@@ -425,12 +490,61 @@ function verifyScript(row, videos) {
     if (!tail.includes(ed) || !(cw && tail.includes(cw))) continue; // final name must carry the editor and the copywriter
     if (!best || score > best.score) best = { score, v };
   }
-  return best && { name: best.v.name, date: dayStr(best.v.ts), ts: best.v.ts, source: best.v.src, version: verOf(best.v.name) };
+  return best && { name: best.v.name, date: dayStr(best.v.ts), ts: best.v.ts, source: best.v.src, version: verOf(best.v.name), folder: driveId(best.v.link), main: /\bmain\b/i.test(best.v.name) };
+}
+
+// ---------- Video duration (Main videos only) ----------
+// The Link column is a Drive folder holding the same video in three shapes (landscape / portrait / square).
+// One file is opened with HTTP Range requests and the duration is read from its MP4 header (mvhd) - nothing is downloaded in full.
+const driveId = u => (String(u || '').match(/(?:folders\/|[?&]id=|\/d\/)([\w-]{20,})/) || [])[1] || '';
+const DUR_FILE = path.join(__dirname, '.duration-cache.json');
+let durCache = {}; try { durCache = JSON.parse(fs.readFileSync(DUR_FILE, 'utf8')); } catch {}
+function mp4Seconds(buf) { // walk the boxes of a buffer, return seconds from moov/mvhd or null
+  const walk = (o, end) => {
+    while (o + 8 <= end) {
+      let sz = buf.readUInt32BE(o); const t = buf.toString('latin1', o + 4, o + 8); let hs = 8;
+      if (sz === 1) { if (o + 16 > end) return null; sz = Number(buf.readBigUInt64BE(o + 8)); hs = 16; }
+      if (t === 'mvhd') { const v = buf[o + hs]; const ts = buf.readUInt32BE(o + hs + (v ? 20 : 12)); const du = v ? Number(buf.readBigUInt64BE(o + hs + 24)) : buf.readUInt32BE(o + hs + 16); return ts ? du / ts : null; }
+      if (t === 'moov') { const r = walk(o + hs, Math.min(end, o + sz)); if (r != null) return r; }
+      if (!sz) break; o += sz;
+    }
+    return null;
+  };
+  return walk(0, buf.length);
+}
+async function rangeGet(fileId, range) {
+  const r = await fetch(`https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`, { headers: { Range: `bytes=${range}` }, redirect: 'follow' });
+  if (!r.ok && r.status !== 206) throw new Error('Drive returned ' + r.status);
+  const total = +((r.headers.get('content-range') || '').split('/')[1] || 0);
+  return { buf: Buffer.from(await r.arrayBuffer()), total };
+}
+async function videoDuration(folderId) {
+  if (!folderId) return { error: 'no link' };
+  const c = durCache[folderId]; if (c && c.seconds != null) return c;
+  try {
+    const html = await (await fetch('https://drive.google.com/embeddedfolderview?id=' + folderId)).text();
+    const files = [...html.matchAll(/id="entry-([\w-]+)"[\s\S]*?flip-entry-title">([^<]+)</g)].map(m => ({ id: m[1], name: m[2] })).filter(f => /\.(mp4|mov|m4v)$/i.test(f.name));
+    if (!files.length) return { error: 'no video file in the folder' };
+    const f = files.find(x => /portrait/i.test(x.name)) || files[0]; // any one shape is enough: they have the same length
+    // Walk the top-level MP4 boxes with tiny range reads (large files are slow to open, so never read much): jump over mdat, read only moov.
+    let head = (await rangeGet(f.id, '0-65535')).buf, sec = null;
+    const at = async (o, n) => (o + n <= head.length ? head.subarray(o, o + n) : (await rangeGet(f.id, `${o}-${o + n - 1}`)).buf);
+    for (let o = 0, hops = 0; sec == null && hops < 8; hops++) {
+      const h = await at(o, 16); if (h.length < 8) break;
+      let sz = h.readUInt32BE(0); const t = h.toString('latin1', 4, 8); if (sz === 1 && h.length >= 16) sz = Number(h.readBigUInt64BE(8));
+      if (t === 'moov') { if (sz > 16 * 1024 * 1024) break; const m = await at(o, sz); sec = mp4Seconds(m); break; }
+      if (!sz) break; o += sz;
+    }
+    if (sec == null) return { error: 'could not read the video header' };
+    const out = { seconds: Math.round(sec * 10) / 10, file: f.name }; durCache[folderId] = out;
+    try { fs.writeFileSync(DUR_FILE, JSON.stringify(durCache)); } catch {}
+    return out;
+  } catch (err) { return { error: err.message + (err.cause ? ': ' + err.cause.message : '') }; }
 }
 const dayStr = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 async function applyEditors(data, s, e) {
   const weeks = weeksOf(s, e), wIdx = ts => weeks.findIndex(w => ts >= w.from && ts < w.to);
-  const { out, ignored, errors } = await editorVideosIn(s, e), o = data.overview;
+  const { out, extra, skipped, seen, ignored, errors } = await editorVideosIn(s, e), o = data.overview;
   const pool = (await editorVideosIn(s - 60 * 864e5, e)).out; // wider window: a script assigned now may have been made a few weeks earlier/later
   // Assigned = scripts handed to an editor in the ad tracker (AT, LUMUS, Store Global), by the tracker's own date + Editor column
   const assigned = [], plats = [];
@@ -440,44 +554,52 @@ async function applyEditors(data, s, e) {
     const early = r.date < s; // assigned before the dates: only kept when its video was delivered inside them
     const ed = matchEditor(r.editor) || extraName(r.editor), cw = copyName(r.scriptBy);
     if (!ed) continue;
-    const a = { ed, cw: cw || firstWord(r.scriptBy) || '(unknown)', cwRaw: r.scriptBy, src: r.src, name: r.name, ts: r.date, status: r.status };
+    const a = { ed, cw: cw || firstWord(r.scriptBy) || '(unknown)', cwRaw: r.scriptBy, src: r.src, name: r.name, ts: r.date, status: r.status, cls: r.cls };
     a.made = verifyScript(a, pool); a.trackerDone = isCompleted(r.status);
     if (early) { if (!(a.made && a.made.ts >= s)) continue; a.carry = true; }
     assigned.push(a);
   }
-  const srcs = SOURCES().map(x => x[0]);
+  const srcs = ['AI', 'IN HOUSE'];
   // roster editors always show; others only when they made videos this month
-  const known = new Set([...out, ...assigned].map(r => r.ed));
+  const known = new Set([...out, ...extra, ...assigned].map(r => r.ed));
   data.editors = [...ROSTER.editors, ...[...known].filter(n => !ROSTER.editors.includes(n))].map(name => {
     const arr = out.filter(r => r.ed === name);
     const mine = assigned.filter(r => r.ed === name), byCw = {};
     for (const r of mine) { const c = byCw[r.cw] ||= { n: 0, by: Object.fromEntries(plats.map(p => [p, 0])) }; c.n++; c.by[r.src]++; }
-    const orig = arr.filter(r => verOf(r.name) <= 1).length, done = mine.filter(r => r.made || r.trackerDone).length;
-    return { name, extra: !ROSTER.editors.includes(name), videos: arr.length, assigned: mine.length, completed: done, pending: mine.length - done, original: orig, versions: arr.length - orig,
-      assignedList: mine.map(r => ({ date: dayStr(r.ts), copywriter: r.cw, platform: r.src, name: r.name, status: r.status, made: r.made || null, trackerDone: !!r.trackerDone, carry: !!r.carry })).sort((a, b) => a.date < b.date ? -1 : 1),
+    const ex = extra.filter(r => r.ed === name), orig = arr.length, v2 = 0, // every Main video is unique, even 'V2 - Main'
+       done = mine.filter(r => r.made || r.trackerDone).length;
+    return { name, extra: !ROSTER.editors.includes(name), videos: orig + v2 + ex.length, assigned: mine.length, completed: done, pending: mine.length - done, original: orig, versions: v2 + ex.length, cuts: ex.filter(r => /\bcut/i.test(r.name)).length, mainVersions: v2,
+      assignedList: mine.map(r => ({ date: dayStr(r.ts), copywriter: r.cw, platform: r.src, cls: r.cls || 'AI', name: r.name, status: r.status, made: r.made || null, trackerDone: !!r.trackerDone, carry: !!r.carry })).sort((a, b) => a.date < b.date ? -1 : 1),
+      audit: (() => { const rows = seen.filter(x => x.ed === name).length, sk = skipped.filter(r => r.ed === name), counted = arr.length + ex.length;
+        const bySheet = {}; for (const r of arr) (bySheet[r.src] ||= { unique: 0, cuts: 0 }).unique++; for (const r of ex) (bySheet[r.src] ||= { unique: 0, cuts: 0 }).cuts++;
+        return { sheetRows: rows, counted, skipped: sk.map(r => ({ date: dayStr(r.ts), source: r.src, name: r.name })), ok: rows === counted + sk.length, bySheet,
+          list: [...arr.map(r => ({ r, t: 'Unique' })), ...ex.map(r => ({ r, t: 'Cut / version' }))].map(({ r, t }) => ({ date: dayStr(r.ts), source: r.src, cls: r.cls, folder: driveId(r.link), type: t, name: r.name })).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0) }; })(),
       madeList: arr.map(r => ({ date: dayStr(r.ts), source: r.src, name: r.name, version: verOf(r.name) })).sort((a, b) => a.date < b.date ? -1 : 1),
       assignedByPlatform: plats.map(p => ({ platform: p, n: mine.filter(r => r.src === p).length })),
       assignedBy: Object.entries(byCw).map(([copywriter, c]) => ({ copywriter, ...c })).sort((a, b) => b.n - a.n), weekly: weeks.map((_, wi) => arr.filter(r => wIdx(r.ts) === wi).length),
-      bySource: Object.fromEntries(srcs.map(sc => [sc, arr.filter(r => r.src === sc && verOf(r.name) <= 1).length])), // originals only; V2+ are counted under versions
+      bySource: Object.fromEntries(srcs.map(sc => [sc, arr.filter(r => r.cls === sc).length])), // unique (Main) videos only; cuts are under version/cuts
       avgTurnaround: null, onTimeRate: null, inProgress: null, avgViews: null };
   }).sort((a, b) => b.videos - a.videos);
   data.assignPlatforms = plats;
   data._creatives = out;
+  { const au = data.editors.map(x => x.audit); data.editorAudit = { rows: au.reduce((t, x) => t + x.sheetRows, 0), counted: au.reduce((t, x) => t + x.counted, 0), skipped: au.reduce((t, x) => t + x.skipped.length, 0), ok: au.every(x => x.ok) };
+    if (!data.editorAudit.ok) data.warning = [data.warning, 'Editors: some sheet rows were not accounted for'].filter(Boolean).join(' · '); }
   data.editorSource = 'sheet'; data.editorIgnored = ignored; data.editorSources = srcs;
   if (errors.length) data.warning = [data.warning, 'Editors: ' + errors.join(' · ')].filter(Boolean).join(' · ');
-  o.videos = out.length;
+  const uniq = out, verTotal = extra.length;
+  o.videos = uniq.length;
   o.activeEditors = data.editors.filter(e => e.videos).length;
   o.weeklyVideos = weeks.map((_, wi) => data.editors.reduce((a, e) => a + e.weekly[wi], 0));
   o.topEditor = data.editors[0] && data.editors[0].videos ? data.editors[0].name : null;
   o.avgTurnaround = null; o.onTimeRate = null;
   const busy = o.weeklyVideos.indexOf(Math.max(...o.weeklyVideos));
   data.editorSummary = {
-    total: o.videos, bySource: Object.fromEntries(srcs.map(sc => [sc, out.filter(r => r.src === sc && verOf(r.name) <= 1).length])), versions: out.filter(r => verOf(r.name) > 1).length,
+    total: o.videos, bySource: Object.fromEntries(srcs.map(sc => [sc, uniq.filter(r => r.cls === sc).length])), versions: verTotal, versionsBy: Object.fromEntries(srcs.map(sc => [sc, extra.filter(r => r.cls === sc).length])), all: o.videos + verTotal,
     active: o.activeEditors, avgPerEditor: o.activeEditors ? r1(o.videos / o.activeEditors) : 0,
     top: data.editors.slice(0, 3).filter(e => e.videos).map(e => ({ name: e.name, videos: e.videos })),
     busiestWeek: o.videos ? { label: weeks[busy].label, range: weeks[busy].range, videos: o.weeklyVideos[busy] } : null,
   };
-  for (const t of o.trend) t.videos = (await editorVideos(t.month)).out.length;
+  for (const t of o.trend) { const u = (await editorVideos(t.month)).out; t.videos = u.length; t.ai = u.filter(r => r.cls === 'AI').length; t.inhouse = u.filter(r => r.cls === 'IN HOUSE').length; }
   const p = o.trend[o.trend.length - 2];
   o.videosDelta = p && p.videos ? Math.round(((o.videos - p.videos) / p.videos) * 100) : null;
 }
@@ -574,6 +696,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (u.pathname === '/api/duration') { json(200, await videoDuration(u.searchParams.get('id') || '')); return; }
   if (u.pathname === '/api/data') {
     try {
       if (u.searchParams.get('refresh') === '1') { for (const k of Object.keys(sheetCache)) delete sheetCache[k]; for (const k of Object.keys(trackerCache)) delete trackerCache[k]; } // Sync button = re-read the sheets

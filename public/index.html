@@ -129,7 +129,7 @@ svg text{font:11px Inter,-apple-system,sans-serif;fill:var(--ink-3)}
 .asg-back{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50}
 .asg-box{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:20px;width:min(640px,94vw);max-height:80vh;overflow:auto}
 .asg-h{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
-.asg-t{width:100%;border-collapse:collapse}.asg-t th{font-weight:500;color:var(--ink-3);font-size:12px;text-align:left;padding:6px 0;border-bottom:1px solid var(--line)}.asg-t td{padding:8px 0;border-bottom:1px solid var(--line)}.asg-s{table-layout:fixed}.asg-s th:nth-child(2){width:128px}.asg-s th:nth-child(3){width:104px}.asg-s td{word-break:break-word;overflow-wrap:anywhere;vertical-align:top;white-space:normal}.asg-s td:first-child{overflow:hidden}
+.asg-t{width:100%;border-collapse:collapse}.asg-t th{font-weight:500;color:var(--ink-3);font-size:12px;text-align:left;padding:6px 0;border-bottom:1px solid var(--line)}.asg-t td{padding:8px 0;border-bottom:1px solid var(--line)}.asg-g .asg-t{table-layout:fixed;width:100%}.asg-v td,.asg-v th{white-space:normal;vertical-align:top;padding:8px 10px 8px 0}.asg-v td:last-child,.asg-v th:last-child{padding-right:0}.asg-v td{font-size:13px}.asg-v .vt{font-weight:500;word-break:break-word;overflow-wrap:anywhere}.asg-v .vs{color:var(--ink-3);font-size:12px;margin-top:2px;word-break:break-word;overflow-wrap:anywhere}.asg-v .vd{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.asg-g td,.asg-g th{padding-right:10px;overflow-wrap:anywhere}.asg-g td:last-child,.asg-g th:last-child{padding-right:0}.asg-s{table-layout:fixed}.asg-s th:nth-child(2){width:128px}.asg-s th:nth-child(3){width:84px}.asg-s th:nth-child(4){width:100px}.asg-s td{word-break:break-word;overflow-wrap:anywhere;vertical-align:top;white-space:normal}.asg-s td:first-child{overflow:hidden}
 .asg-t tfoot td{border:0;font-weight:600}
 </style>
 </head>
@@ -246,13 +246,14 @@ function overview() {
   <div class="grid g6">
     ${kpi('Scripts assigned', N(o.scripts), `${o.activeCopywriters} copywriters`, o.scriptsDelta, 'Scripts assigned in the month (tracker sheets, column A date) vs last month')}
     ${kpi('Videos delivered', N(o.videos), `${o.activeEditors} editors`, o.videosDelta, 'Main videos (no cuts) by upload date vs last month')}
+    ${['AI','IN HOUSE'].map(c => { const S = D.editorSummary, sc = (D.copywriters||[]).reduce((a,w)=>a+((w.bySource||{})[c]||0),0); return S ? kpi(c+' videos', N(S.bySource[c]), `+ ${N(S.versionsBy[c])} version/cuts · ${N(sc)} scripts`, null, 'Unique videos made in the selected dates ('+c+'), with their version/cuts and the scripts written for them') : ''; }).join('')}
     ${m ? kpi('Ad spend', money(t.spend), `${t.spent} ads with spend`, null, 'Meta spend on this month\'s videos, from the 1st of the month to today') : ''}
     ${m ? kpi('Results', N(t.results), `${K(t.impressions)} impressions`) : ''}
     ${m ? kpi('Cost per result', t.cpa==null?'–':money(t.cpa), `Target ${money(m.target)}`, null, 'Spend ÷ results') : ''}
     ${m ? kpi('Win rate', pc(t.winRate), `${t.winners} of ${t.ads} ads`, null, winHint) : ''}
   </div>
   <div class="grid g2" style="margin-top:16px">
-    <div class="card"><h3>Output, last 6 months<small>scripts vs videos</small></h3>${legend(['var(--brand)','Scripts'],['var(--s2)','Videos'])}${bars(o.trend.map(t=>t.label), o.trend.map(t=>t.scripts), o.trend.map(t=>t.videos),'Scripts','Videos')}</div>
+    <div class="card"><h3>Output, last 6 months<small>AI vs IN HOUSE videos</small></h3>${legend(['var(--brand)','AI'],['var(--s2)','IN HOUSE'])}${bars(o.trend.map(t=>t.label), o.trend.map(t=>t.ai), o.trend.map(t=>t.inhouse),'AI','IN HOUSE')}</div>
     ${m ? `<div class="card"><h3>Weekly ad spend<small>by week the video was made</small></h3>${bars(m.weekly.map(w=>w.label), m.weekly.map(w=>w.spend), null, 'Spend', null, v=>money(v,0))}</div>` : ''}
   </div>
   ${m ? `<div class="sec">Who is performing</div><div class="grid g2e">${board('Editors', lead(D.editors))}${board('Copywriters', lead(D.copywriters))}</div>` : ''}`;
@@ -325,8 +326,8 @@ function editors() {
   const cols = [
     {k:'name', label:'Editor', sort:r=>r.name.toLowerCase(), cell:r=>who(r.name)},
     ...srcs.map(s=>({k:'s_'+s, label:s, num:1, sort:r=>r.bySource[s], cell:r=>r.bySource[s]})),
-    {k:'sum', label:'Sum', num:1, sort:r=>r.original, cell:r=>`<b>${r.original}</b>`},
-    {k:'ver', label:'Versions', num:1, sort:r=>r.versions, cell:r=>r.versions},
+    {k:'sum', label:'Videos made', num:1, sort:r=>r.original, cell:r=>`<b>${r.original}</b>`},
+    {k:'ver', label:'Version / Cuts', num:1, sort:r=>r.versions, cell:r=>r.versions},
     {k:'tot', label:'Total', num:1, sort:r=>r.videos, cell:r=>`<b>${r.videos}</b>`},
     {k:'view', label:'Assigned by', cell:r=>r.assigned?`<button class="viewbtn" onclick="event.stopPropagation();openAssigned(${JSON.stringify(r.name).replace(/"/g,'&quot;')})">View</button>`:'–'},
   ];
@@ -334,30 +335,54 @@ function editors() {
   const foot = {name:'Total', sum:list.reduce((a,e)=>a+e.original,0), ver:list.reduce((a,e)=>a+e.versions,0), tot:tV}; srcs.forEach(s=>foot['s_'+s]=list.reduce((a,e)=>a+e.bySource[s],0));
   return `
   ${S ? `<div class="grid g4">
-    ${kpi('Videos (Main)', N(S.total), srcs.map(s=>`${esc(s)} ${S.bySource[s]}`).join(' · ')+` · Versions ${S.versions}`, D.overview.videosDelta)}
+    ${kpi('Videos made (unique)', N(S.total), srcs.map(s=>`${esc(s)} ${S.bySource[s]}`).join(' · ')+` · Version/Cuts ${S.versions}`, D.overview.videosDelta)}
     ${kpi('Active editors', `${S.active}<span style="font-size:15px;color:var(--ink-3)"> / ${list.length}</span>`, `${S.avgPerEditor} videos each`)}
     <div class="card kpi"><div class="l">Top editors</div><div style="margin-top:8px;font-weight:600">${S.top.map((t,i)=>`<div style="margin:3px 0">${i+1}. ${esc(t.name)} <span style="color:var(--ink-3);font-weight:400">· ${t.videos}</span></div>`).join('')||'–'}</div></div>
   </div>` : ''}
   <div class="card" style="margin-top:16px"><h3>Editor breakdown<small>${esc(rangeLabel(range))}</small></h3>
   ${table('ed', cols, list, {sort:{k:'tot',dir:-1}, foot})}
-  <div class="note">Sources: ${srcs.map(esc).join(' + ')} creatives sheets · Editor column + date · Videos = rows named “Main” (cuts excluded) · Foreign / Lumus / Store = original Main videos (V1) · Sum = their total · Versions = V2, V3… videos · Total = Sum + Versions · counts follow the selected dates</div></div>`;
+  <div class="note">Sources: Foreign, Lumus and Store creatives sheets · Editor column + date · Videos = rows named “Main” (cuts excluded) · AI = unique Main (V1) videos from Foreign, Lumus and Store · IN HOUSE = any video tagged ugc or trybe · Videos made = AI + IN HOUSE · Version / Cuts = cut1, cut2…, V2/V3 and any other version rows · Total = Videos made + Version / Cuts · counts follow the selected dates</div></div>`;
 }
 
 const dayN = iso => { const [y,m,d] = iso.split('-').map(Number); return Date.UTC(y, m-1, d) / 864e5; };
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 const SLA_DAYS = 5; // made within 5 days of assignment = green, longer = red
-const turnaround = x => x.made ? { d: Math.max(0, dayN(x.made.date) - dayN(x.date)), done: true } : x.trackerDone ? null : { d: Math.max(0, dayN(todayIso()) - dayN(x.date)), done: false };
+const turnaround = x => x.cls === 'IN HOUSE' ? null : x.made ? { d: Math.max(0, dayN(x.made.date) - dayN(x.date)), done: true } : x.trackerDone ? null : { d: Math.max(0, dayN(todayIso()) - dayN(x.date)), done: false };
+const fmtDur = sec => { const t = Math.round(sec), mm = Math.floor(t / 60), ss = t % 60; return mm ? `${mm}m ${String(ss).padStart(2, '0')}s` : `${ss}s`; };
+const durMemo = {};
+async function loadDurations(root) { // length of each Main video, read from its Drive folder (one file per folder), a few at a time
+  const els = [...root.querySelectorAll('.dur[data-f]')], queue = els.slice();
+  const one = async () => { for (let el; (el = queue.shift());) { const f = el.dataset.f;
+    try { const d = await (durMemo[f] ||= fetch('/api/duration?id=' + encodeURIComponent(f)).then(r => r.json())); if (d.seconds != null) el.textContent = fmtDur(d.seconds); else { el.textContent = 'n/a'; el.title = d.error || ''; delete durMemo[f]; } } catch { el.textContent = 'n/a'; delete durMemo[f]; } } };
+  await Promise.all([one(), one(), one(), one(), one()]);
+}
 function openAssigned(name) {
   const e = D.editors.find(x => x.name === name); if (!e) return; const P = D.assignPlatforms || [];
   const old = document.getElementById('asg'); if (old) old.remove();
   const m = document.createElement('div'); m.id = 'asg'; m.className = 'asg-back';
-  m.innerHTML = `<div class="asg-box" role="dialog" aria-label="Assigned scripts"><div class="asg-h"><div><b>${esc(e.name)}</b><div style="color:var(--ink-3);font-size:12.5px">${esc(rangeLabel(range))} · ${e.assigned} assigned · ${e.completed} completed · ${e.pending} pending · ${e.videos} Main videos made (${e.versions} versions)</div>${(()=>{const t=e.assignedList.filter(x=>x.made).map(x=>turnaround(x).d); return t.length?`<div style="color:var(--ink-3);font-size:12.5px;margin-top:3px">Avg ${(t.reduce((a,b)=>a+b,0)/t.length).toFixed(1)} days to make · <span style="color:var(--good)">${t.filter(d=>d<=SLA_DAYS).length} within ${SLA_DAYS} days</span> · <span style="color:var(--crit)">${t.filter(d=>d>SLA_DAYS).length} took longer</span></div>`:''})()}</div><button class="viewbtn" id="asgx">Close</button></div>
+  const GROUPS = ['AT', 'IN HOUSE', 'LUMUS', 'Store'];
+  const gV = v => v.cls === 'IN HOUSE' ? 'IN HOUSE' : ({ Foreign: 'AT', Lumus: 'LUMUS', Store: 'Store' })[v.source] || v.source;
+  const gS = x => x.cls === 'IN HOUSE' ? 'IN HOUSE' : ({ AT: 'AT', LUMUS: 'LUMUS', Store: 'Store' })[x.platform] || x.platform;
+  const vids = (e.audit ? e.audit.list : []).filter(v => v.type === 'Unique'), allG = [...GROUPS, ...[...new Set([...vids.map(gV), ...e.assignedList.map(gS)])].filter(g => !GROUPS.includes(g))];
+  const scriptRow = x => `<tr><td>${esc(x.name)}<div style="color:var(--ink-3);font-size:12px">${esc(x.date)} · ${esc(x.copywriter)} · ${esc(x.platform)}</div>${x.carry?'<div style="font-size:12px;font-weight:600;white-space:normal">assigned earlier, delivered in these dates</div>':''}</td><td style="white-space:nowrap">${x.made?`<span class="chip good">Made</span><div style="color:var(--ink-3);font-size:12px">${esc(x.made.date)} · ${esc(x.made.source)}${x.made.version>1?' · V'+x.made.version:''}</div>`:x.trackerDone?'<span class="chip good">Completed</span><div style="color:var(--ink-3);font-size:12px">per ad tracker · no matching video name</div>':'<span class="chip mute">Pending</span>'}</td><td style="white-space:nowrap">${x.made&&x.made.folder?`<span class="dur" data-f="${x.made.folder}" title="Video length">…</span>`:'–'}</td><td style="text-align:right;white-space:nowrap">${(t=>t?`<span class="chip ${t.d<=SLA_DAYS?'good':'crit'}">${t.d} day${t.d===1?'':'s'}</span>${t.done?'':'<div style="color:var(--ink-3);font-size:12px">waiting</div>'}`:'–')(turnaround(x))}</td></tr>`;
+  const groupsHtml = allG.map(g => {
+    const V = vids.filter(v => gV(v) === g).sort((a, b) => a.date < b.date ? -1 : 1), S = e.assignedList.filter(x => gS(x) === g).sort((x, y) => (!!(x.made || x.trackerDone)) - (!!(y.made || y.trackerDone)) || (x.date < y.date ? -1 : 1));
+    const pend = S.filter(x => !x.made && !x.trackerDone).length;
+    return `<details class="asg-g" style="margin:12px 0 0;border:1px solid var(--line);border-radius:10px;padding:10px 12px"${V.length || S.length ? '' : ''}><summary style="cursor:pointer;font-weight:600">${esc(g)} <span style="font-weight:400;color:var(--ink-3);font-size:12.5px">· ${V.length} Main videos made · ${S.length} scripts assigned · </span><span style="font-weight:500;font-size:12.5px;color:var(${pend?'--crit':'--ink-3'})">${pend} pending</span></summary>
+      <div style="margin:10px 0 4px;font-weight:600;font-size:12.5px">Main videos made (${V.length})</div>
+      ${V.length ? `<table class="asg-t asg-v"><colgroup><col style="width:92px"><col><col style="width:78px"></colgroup><thead><tr><th>Date</th><th>Video</th><th style="text-align:right">Duration</th></tr></thead><tbody>${V.map(v => { const [t0, ...rest] = String(v.name).split(' | '); return `<tr><td>${esc(v.date)}</td><td><div class="vt">${esc(t0.trim())}</div>${rest.length ? `<div class="vs">${esc(rest.join(' · '))}</div>` : ''}</td><td class="vd">${v.folder ? `<span class="dur" data-f="${v.folder}" title="Video length">…</span>` : '–'}</td></tr>`; }).join('')}</tbody></table>` : '<div style="color:var(--ink-3);font-size:12.5px">None in these dates.</div>'}
+      <div style="margin:12px 0 4px;font-weight:600;font-size:12.5px">Scripts assigned (${S.length}) · ${pend} pending</div>
+      ${S.length ? `<table class="asg-t asg-s"><thead><tr><th>Script</th><th>Status</th><th>Duration</th><th style="text-align:right">Time taken</th></tr></thead><tbody>${S.map(scriptRow).join('')}</tbody></table>` : '<div style="color:var(--ink-3);font-size:12.5px">No scripts assigned in these dates.</div>'}
+    </details>`;
+  }).join('') + (e.audit && e.audit.skipped.length ? `<details style="margin:12px 0 0"><summary style="cursor:pointer;font-weight:600;color:var(--crit)">Not counted (${e.audit.skipped.length}) · no Main / cut tag</summary><table class="asg-t" style="font-size:12.5px;margin-top:6px"><tbody>${e.audit.skipped.map(x => `<tr><td style="white-space:nowrap;padding-right:10px">${esc(x.date)}</td><td style="padding-right:10px">${esc(x.source)}</td><td style="word-break:break-word">${esc(x.name)}</td></tr>`).join('')}</tbody></table></details>` : '');
+  m.innerHTML = `<div class="asg-box" role="dialog" aria-label="Assigned scripts"><div class="asg-h"><div><b>${esc(e.name)}</b><div style="color:var(--ink-3);font-size:12.5px">${esc(rangeLabel(range))} · ${e.assigned} assigned · ${e.completed} completed · ${e.pending} pending · ${e.videos} Main videos made (${e.versions} versions)</div>${(()=>{const t=e.assignedList.filter(x=>x.made&&turnaround(x)).map(x=>turnaround(x).d); return t.length?`<div style="color:var(--ink-3);font-size:12.5px;margin-top:3px">Avg ${(t.reduce((a,b)=>a+b,0)/t.length).toFixed(1)} days to make · <span style="color:var(--good)">${t.filter(d=>d<=SLA_DAYS).length} within ${SLA_DAYS} days</span> · <span style="color:var(--crit)">${t.filter(d=>d>SLA_DAYS).length} took longer</span></div>`:''})()}${(()=>{const au=e.audit; if(!au) return ''; const bs=Object.entries(au.bySheet).map(([k,v])=>`${esc(k)} ${v.unique}${v.cuts?` + ${v.cuts} cuts`:''}`).join(' · '); return `<div style="color:var(--ink-3);font-size:12.5px;margin-top:3px">From sheets: ${bs||'none'} · <span style="color:var(${au.ok?'--good':'--crit'})">${au.ok?'✓':'✗'} ${au.counted} counted + ${au.skipped.length} skipped = ${au.sheetRows} rows in the sheets</span></div>`})()}</div><button class="viewbtn" id="asgx">Close</button></div>
     <table class="asg-t"><thead><tr><th>Copywriter</th>${P.map(p=>`<th style="text-align:right">${esc(p)}</th>`).join('')}<th style="text-align:right">Total</th></tr></thead><tbody>${e.assignedBy.map(x=>`<tr><td>${esc(x.copywriter)}</td>${P.map(p=>`<td style="text-align:right">${x.by[p]}</td>`).join('')}<td style="text-align:right"><b>${x.n}</b></td></tr>`).join('')}</tbody><tfoot><tr><td>Total</td>${e.assignedByPlatform.map(p=>`<td style="text-align:right">${p.n}</td>`).join('')}<td style="text-align:right"><b>${e.assigned}</b></td></tr></tfoot></table>
-    <div style="margin:16px 0 6px;font-weight:600">Scripts</div>
-    <table class="asg-t asg-s"><thead><tr><th>Script</th><th>Status</th><th style="text-align:right">Time taken</th></tr></thead><tbody>${e.assignedList.slice().sort((x,y)=>(!!(x.made||x.trackerDone))-(!!(y.made||y.trackerDone))||(x.date<y.date?-1:1)).map(x=>`<tr><td>${esc(x.name)}<div style="color:var(--ink-3);font-size:12px">${esc(x.date)} · ${esc(x.copywriter)} · ${esc(x.platform)}</div>${x.carry?'<div style="font-size:12px;font-weight:600;white-space:normal">assigned earlier, delivered in these dates</div>':''}</td><td style="white-space:nowrap">${x.made?`<span class="chip good">Made</span><div style="color:var(--ink-3);font-size:12px">${esc(x.made.date)} · ${esc(x.made.source)}${x.made.version>1?' · V'+x.made.version:''}</div>`:x.trackerDone?'<span class="chip good">Completed</span><div style="color:var(--ink-3);font-size:12px">per ad tracker · no matching video name</div>':'<span class="chip mute">Pending</span>'}</td><td style="text-align:right;white-space:nowrap">${(t=>t?`<span class="chip ${t.d<=SLA_DAYS?'good':'crit'}">${t.d} day${t.d===1?'':'s'}</span>${t.done?'':'<div style="color:var(--ink-3);font-size:12px">waiting</div>'}`:'–')(turnaround(x))}</td></tr>`).join('')}</tbody></table></div>`;
+    ${groupsHtml}
+  </div>`;
   document.body.appendChild(m);
   const close = () => { m.remove(); document.removeEventListener('keydown', esc_); }, esc_ = ev => ev.key === 'Escape' && close();
   m.addEventListener('click', ev => ev.target === m && close()); m.querySelector('#asgx').onclick = close; document.addEventListener('keydown', esc_);
+  loadDurations(m);
 }
 
 /* ---------- shell ---------- */
