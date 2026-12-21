@@ -1,3 +1,4 @@
 .env
 service-account*.json
 .duration-cache.json
+.vercel

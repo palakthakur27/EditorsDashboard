@@ -500,7 +500,7 @@ function verifyScript(row, videos) {
 // The Link column is a Drive folder holding the same video in three shapes (landscape / portrait / square).
 // One file is opened with HTTP Range requests and the duration is read from its MP4 header (mvhd) - nothing is downloaded in full.
 const driveId = u => (String(u || '').match(/(?:folders\/|[?&]id=|\/d\/)([\w-]{20,})/) || [])[1] || '';
-const DUR_FILE = path.join(__dirname, '.duration-cache.json');
+const DUR_FILE = process.env.VERCEL ? '/tmp/.duration-cache.json' : path.join(__dirname, '.duration-cache.json'); // Vercel's disk is read-only except /tmp
 let durCache = {}; try { durCache = JSON.parse(fs.readFileSync(DUR_FILE, 'utf8')); } catch {}
 function mp4Seconds(buf) { // walk the boxes of a buffer, return seconds from moov/mvhd or null
   const walk = (o, end) => {
@@ -722,7 +722,7 @@ async function warmUp() {
   await Promise.allSettled(jobs); return Date.now() - t0;
 }
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
-const server = http.createServer(async (req, res) => {
+const requestHandler = async (req, res) => {
   const u = new URL(req.url, 'http://x');
   const json = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (u.pathname === '/api/duration') { json(200, await videoDuration(u.searchParams.get('id') || '')); return; }
@@ -754,11 +754,12 @@ const server = http.createServer(async (req, res) => {
   if (!file.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
-});
+};
+const server = http.createServer(requestHandler);
 if (require.main === module) server.listen(CFG.port, () => {
   console.log(`Editor Dashboard → http://localhost:${CFG.port}  (${DEMO ? 'DEMO data — add .env to connect YouTrack' : 'YouTrack: ' + CFG.url})`);
   warmUp().then(ms => console.log(`Sheets warmed in ${(ms / 1000).toFixed(1)}s`));
   setInterval(() => warmUp().catch(() => {}), 60000).unref(); // keeps every sheet fresh in the background
 });
 
-module.exports = { parseCsv, parseDate, isMainVideo };
+module.exports = { parseCsv, parseDate, isMainVideo, requestHandler };
