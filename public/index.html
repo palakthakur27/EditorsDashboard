@@ -329,10 +329,12 @@ function editors() {
     {k:'sum', label:'Videos made', num:1, sort:r=>r.original, cell:r=>`<b>${r.original}</b>`},
     {k:'ver', label:'Version / Cuts', num:1, sort:r=>r.versions, cell:r=>r.versions},
     {k:'tot', label:'Total', num:1, sort:r=>r.videos, cell:r=>`<b>${r.videos}</b>`},
+    {k:'dur', label:'Total duration', num:1, sort:r=>edSum[r.name]?edSum[r.name].sec:0, cell:r=>`<span class="edur" data-ed="${esc(r.name)}">${edDurText(r.name)}</span>`},
     {k:'view', label:'Assigned by', cell:r=>r.assigned?`<button class="viewbtn" onclick="event.stopPropagation();openAssigned(${JSON.stringify(r.name).replace(/"/g,'&quot;')})">View</button>`:'–'},
   ];
   const tA=list.reduce((a,e)=>a+e.assigned,0), tV=list.reduce((a,e)=>a+e.videos,0);
-  const foot = {name:'Total', sum:list.reduce((a,e)=>a+e.original,0), ver:list.reduce((a,e)=>a+e.versions,0), tot:tV}; srcs.forEach(s=>foot['s_'+s]=list.reduce((a,e)=>a+e.bySource[s],0));
+  const foot = {name:'Total', dur:`<span class="edur" data-ed="__all">${edDurText('__all')}</span>`, sum:list.reduce((a,e)=>a+e.original,0), ver:list.reduce((a,e)=>a+e.versions,0), tot:tV}; srcs.forEach(s=>foot['s_'+s]=list.reduce((a,e)=>a+e.bySource[s],0));
+  setTimeout(loadEditorDurations, 0);
   return `
   ${S ? `<div class="grid g4">
     ${kpi('Videos made (unique)', N(S.total), srcs.map(s=>`${esc(s)} ${S.bySource[s]}`).join(' · ')+` · Version/Cuts ${S.versions}`, D.overview.videosDelta)}
@@ -348,6 +350,21 @@ const dayN = iso => { const [y,m,d] = iso.split('-').map(Number); return Date.UT
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 const SLA_DAYS = 5; // made within 5 days of assignment = green, longer = red
 const turnaround = x => x.cls === 'IN HOUSE' ? null : x.made ? { d: Math.max(0, dayN(x.made.date) - dayN(x.date)), done: true } : x.trackerDone ? null : { d: Math.max(0, dayN(todayIso()) - dayN(x.date)), done: false };
+// Total duration per editor = sum of the lengths of the unique ("Videos made") videos; lengths are read lazily from Drive and cached.
+const edSum = {}; // name -> {sec, done, total, missing}
+const fmtLong = sec => { const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s2 = t % 60; return h ? `${h}h ${String(m).padStart(2, '0')}m` : m ? `${m}m ${String(s2).padStart(2, '0')}s` : `${s2}s`; };
+function edDurText(name) { const x = edSum[name]; if (!x) return '…'; const part = x.done < x.total; return (x.done ? fmtLong(x.sec) : '…') + (part ? ` <span style="color:var(--ink-3);font-size:11.5px">(${x.done}/${x.total})</span>` : '') + (!part && x.missing ? ` <span title="${x.missing} video(s) could not be measured" style="color:var(--ink-3);font-size:11.5px">+${x.missing} n/a</span>` : ''); }
+let edRun = 0;
+async function loadEditorDurations() {
+  const run = ++edRun, eds = (D && D.editors) || [], jobs = [];
+  for (const e of eds) { const vids = (e.audit ? e.audit.list : []).filter(v => v.type === 'Unique'); edSum[e.name] = { sec: 0, done: 0, total: vids.length, missing: 0 }; for (const v of vids) jobs.push({ e: e.name, f: v.folder }); }
+  const paint = () => { document.querySelectorAll('.edur').forEach(el => { const n = el.dataset.ed; if (n === '__all') { const t = Object.entries(edSum).filter(([k]) => k !== '__all').map(([, v]) => v).reduce((a, x) => ({ sec: a.sec + x.sec, done: a.done + x.done, total: a.total + x.total, missing: a.missing + x.missing }), { sec: 0, done: 0, total: 0, missing: 0 }); edSum.__all = t; } el.innerHTML = edDurText(n); }); };
+  const step = async () => { for (let j; (j = jobs.shift()) && run === edRun;) {
+    const x = edSum[j.e]; let sec = null;
+    if (j.f) { try { const d = await (durMemo[j.f] ||= fetch('/api/duration?id=' + encodeURIComponent(j.f)).then(r => r.json())); if (d.seconds != null) sec = d.seconds; else delete durMemo[j.f]; } catch { delete durMemo[j.f]; } }
+    x.done++; if (sec != null) x.sec += sec; else x.missing++; paint(); } };
+  paint(); await Promise.all(Array.from({ length: 6 }, step)); if (run === edRun) paint();
+}
 const fmtDur = sec => { const t = Math.round(sec), mm = Math.floor(t / 60), ss = t % 60; return mm ? `${mm}m ${String(ss).padStart(2, '0')}s` : `${ss}s`; };
 const durMemo = {};
 async function loadDurations(root) { // length of each Main video, read from its Drive folder (one file per folder), a few at a time
