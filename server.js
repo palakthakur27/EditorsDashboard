@@ -563,6 +563,15 @@ async function applyEditors(data, s, e) {
     assigned.push(a);
   }
   const srcs = ['AI', 'IN HOUSE'];
+  { // how the delivered videos relate to the tracker scripts (shown on the Overview)
+    const key = (n, ts, src) => `${n}|${ts}|${src}`, inRange = new Set(out.map(r => key(r.name, r.ts, r.src))), hit = new Map();
+    for (const x of assigned) if (x.made) { const k = key(x.made.name, x.made.ts, x.made.source); if (inRange.has(k) && !hit.has(k)) hit.set(k, x.carry ? 'earlier' : 'assigned'); }
+    const rest = out.filter(r => !hit.has(key(r.name, r.ts, r.src)));
+    o.videoBreakdown = { total: out.length, fromAssigned: [...hit.values()].filter(v => v === 'assigned').length, fromEarlier: [...hit.values()].filter(v => v === 'earlier').length,
+      extraVersions: rest.filter(r => verOf(r.name) > 1).length, noScript: rest.filter(r => verOf(r.name) <= 1).length };
+    const ns = rest.filter(r => verOf(r.name) <= 1); o.videoBreakdown.noScriptBySheet = {}; for (const r of ns) bump(o.videoBreakdown.noScriptBySheet, r.src);
+    o.videoBreakdown.noScriptList = ns.map(r => ({ date: dayStr(r.ts), sheet: r.src, editor: r.ed, cls: r.cls, name: r.name })).sort((x, y) => x.sheet < y.sheet ? -1 : x.sheet > y.sheet ? 1 : x.date < y.date ? -1 : 1);
+  }
   // roster editors always show; others only when they made videos this month
   const known = new Set([...out, ...extra, ...assigned].map(r => r.ed));
   data.editors = [...ROSTER.editors, ...[...known].filter(n => !ROSTER.editors.includes(n))].map(name => {
